@@ -15,6 +15,19 @@
    Board: ESP32C6 Dev Module | Flash: 16MB | Partition: Custom partitions_16mb.csv
    Libraries: ESPAsyncWebServer, Adafruit_MAX31865, OneWireNg
 
+   Version 2.1 (23 nov 2026) WIFI-HERSTEL + VERSIE ZICHTBAAR + OTA-HERSTART
+     WIFI: vroeger 5 × 20 s proberen en dan VOORGOED AP "ECO-Setup" (gezien na stroompanne 23/11).
+     Nu één poging van 20 s bij boot, daarna wifiWatchdog() in loop(): nieuwe poging elke 30 s,
+     fallback-AP in AP_STA-modus na 3 min (STA blijft elke 60 s proberen), AP uit zodra verbonden,
+     herstart na 10 min zonder netwerk en zonder AP-gebruiker. Power-save-fix ook bij herverbinden
+     (applyWifiPowerSettings()). Loop roept bij "WIFI disc" geen WiFi.reconnect() meer aan.
+     NTP: configTime() bij boot volstaat, SNTP synchroniseert vanzelf zodra het netwerk er is.
+     VERSIE: #define ECO_VERSION op één plek → opstarttekst, koptekst Status/Charts/Settings/OTA,
+     /json (nieuwe sleutel "ver"; bestaande sleutels ongewijzigd).
+     OTA: /update, /reboot, /restart en /save_settings deden delay() + ESP.restart() in de
+     AsyncWebServer-callback → herstart bleef uit. Nu scheduleReboot() + uitvoering in loop().
+     OTA controleert Update.begin/write/end en toont de foutmelding bij mislukken.
+     Nieuw: startAP(keepSta), stopFallbackAP(), applyWifiPowerSettings(), wifiWatchdog().
    Version 2.0 (3 nov 2026) ZONDER MATTER
      MATTER WEG: includes, 5 endpoints (tsun/etoph/eboth/eqpct/pomp) + callbacks,
      update_matter_sensors() + 5 s-update in loop(), Matter.begin() + pairing-wachtlus (max 5 min)
@@ -62,6 +75,8 @@
 
 // VERPLICHT voor ESP32-C6 in Arduino IDE (RISC-V serieel fix)
 #define Serial Serial0
+
+#define ECO_VERSION "2.1"   // v2.1: één plek — boot, webpagina's, /json ("ver")
 
 // ============== INCLUDES ==============
 #include <WiFi.h>
@@ -234,6 +249,22 @@ unsigned long uptime_sec        = 0;
 unsigned long last_uptime_update= 0;
 
 bool ap_mode   = false;
+
+// v2.1: herstart nooit vanuit een AsyncWebServer-callback (AsyncTCP-taak) — loop() doet het
+volatile bool  reboot_pending = false;
+unsigned long  reboot_at      = 0;
+void scheduleReboot(unsigned long delay_ms) {
+  reboot_at      = millis() + delay_ms;
+  reboot_pending = true;
+}
+
+// v2.1: WiFi-herstel na stroompanne (router start trager dan de ESP32)
+#define WIFI_RETRY_MS        30000UL    // STA: nieuwe poging elke 30 s
+#define WIFI_RETRY_AP_MS     60000UL    // AP_STA: elke 60 s (stoort captive portal minder)
+#define WIFI_AP_AFTER_MS    180000UL    // na 3 min zonder WiFi: fallback-AP (AP_STA)
+#define WIFI_REBOOT_MS      600000UL    // na 10 min zonder WiFi en zonder AP-gebruiker: herstart
+unsigned long wifi_lost_since = 0;      // 0 = verbonden
+unsigned long wifi_last_retry = 0;
 int  wifi_rssi = 0;
 
 unsigned long last_keepalive = 0;
@@ -337,7 +368,7 @@ void setup() {
     Serial.println("WARN SPIFFS mount failed");
   }
 
-  Serial.println("\n\n=== ESP32 ECO Controller v2.0 ===");
+  Serial.println("\n\n=== ESP32 ECO Controller v" ECO_VERSION " ===");
 
   char boot_msg[100];
   snprintf(boot_msg, sizeof(boot_msg), "heap=%dKB", ESP.getFreeHeap()/1024);
@@ -377,6 +408,13 @@ void setup() {
 // MAIN LOOP
 // ============
 void loop() {
+  // v2.1: geplande herstart (OTA, /reboot, /restart, settings) — hier, niet in de web-callback
+  if (reboot_pending && (long)(millis() - reboot_at) >= 0) {
+    Serial.println("[REBOOT] Geplande herstart");
+    Serial.flush();
+    ESP.restart();
+  }
+  wifiWatchdog();                                // v2.1
   if (ap_mode) dnsServer.processNextRequest();
 
   if (millis() - last_uptime_update >= 1000) {
@@ -459,7 +497,7 @@ void loop() {
   static bool was_connected = false;
   bool is_connected = (WiFi.status() == WL_CONNECTED);
   if (was_connected && !is_connected && !ap_mode) {
-    logError("WIFI disc"); WiFi.reconnect();
+    logError("WIFI disc");   // v2.1: herverbinden doet wifiWatchdog()
   }
   static unsigned long last_signal_warn = 0;
   if (is_connected && wifi_rssi < -75 && millis() - last_signal_warn > 60000) {
@@ -656,59 +694,123 @@ void setupWiFi() {
     if (useStatic) Serial.printf("Static IP: %s  Gateway: %s\n",
       config.static_ip, gateway.toString().c_str());
 
-    int retry_count = 0;
-    bool connected = false;
-    while (!connected && retry_count < 5) {
-      if (useStatic) {
-        if (!WiFi.config(local_IP, gateway, subnet, primaryDNS)) {
-          Serial.println("WiFi.config() MISLUKT -> fallback DHCP");
-          logError("WiFi.config() failed");
-          useStatic = false;
-        }
-      }
-      WiFi.begin(config.wifi_ssid, config.wifi_pass);
-      if (retry_count == 0) mac_address = WiFi.macAddress();
-      unsigned long t0 = millis();
-      while (WiFi.status() != WL_CONNECTED && millis()-t0 < 20000) {
-        delay(500); Serial.print(".");
-      }
-      if (WiFi.status() == WL_CONNECTED) {
-        connected = true;
-        Serial.println("\nOK WiFi connected!");
-        esp_wifi_set_ps(WIFI_PS_NONE);
-        esp_pm_config_t pm_config = {.max_freq_mhz=160,.min_freq_mhz=160,.light_sleep_enable=false};
-        esp_pm_configure(&pm_config);
-        wifi_config_t wifi_cfg;
-        esp_wifi_get_config(WIFI_IF_STA, &wifi_cfg);
-        wifi_cfg.sta.listen_interval = 1;
-        esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg);
-        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
-        Serial.println("Power-save disabled, CPU@160MHz");
-        char msg[60];
-        snprintf(msg, sizeof(msg), "ip=%s rssi=%d", WiFi.localIP().toString().c_str(), WiFi.RSSI());
-        logEvent("WIFI_CONN", msg);
-      } else {
-        retry_count++;
-        Serial.printf("\nX Attempt %d/5 failed\n", retry_count);
-        WiFi.disconnect(); delay(2000);
-      }
+    // v2.1: één poging van 20 s bij boot; daarna neemt wifiWatchdog() in loop() over.
+    //       (vroeger 5 × 20 s en dan VOORGOED AP "ECO-Setup" — fout bij trage router na stroompanne)
+    if (useStatic && !WiFi.config(local_IP, gateway, subnet, primaryDNS)) {
+      Serial.println("WiFi.config() MISLUKT -> fallback DHCP");
+      logError("WiFi.config() failed");
     }
-    if (connected) {
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(config.wifi_ssid, config.wifi_pass);
+    mac_address = WiFi.macAddress();
+    unsigned long t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && millis()-t0 < 20000) {
+      delay(500); Serial.print(".");
+    }
+    Serial.println();
+    ap_mode = false;
+    if (WiFi.status() == WL_CONNECTED) {
+      Serial.println("OK WiFi connected!");
+      applyWifiPowerSettings();
+      char msg[60];
+      snprintf(msg, sizeof(msg), "ip=%s rssi=%d", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+      logEvent("WIFI_CONN", msg);
       Serial.printf("IP: %s  RSSI: %d dBm  MAC: %s\n",
         WiFi.localIP().toString().c_str(), WiFi.RSSI(), mac_address.c_str());
       // Geen mDNS (verwijderd in v1.22 wegens Matter; mag terug in een latere versie)
-      ap_mode = false;
-      return;
+      wifi_lost_since = 0;
+    } else {
+      Serial.println("X WiFi nog niet bereikbaar -> blijf proberen (fallback-AP na 3 min)");
+      wifi_lost_since = millis();
+      wifi_last_retry = millis();
     }
+    return;
   }
 
-  Serial.println("X WiFi failed -> AP mode");
-  WiFi.mode(WIFI_AP);
+  Serial.println("Geen WiFi geconfigureerd -> AP mode");
+  startAP(false);
+}
+
+// v1.16 power-save fix — NA verbinden toepassen (ook bij herverbinden, v2.1)
+void applyWifiPowerSettings() {
+  esp_wifi_set_ps(WIFI_PS_NONE);
+  esp_pm_config_t pm_config = {.max_freq_mhz=160,.min_freq_mhz=160,.light_sleep_enable=false};
+  esp_pm_configure(&pm_config);
+  wifi_config_t wifi_cfg;
+  esp_wifi_get_config(WIFI_IF_STA, &wifi_cfg);
+  wifi_cfg.sta.listen_interval = 1;
+  esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg);
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  Serial.println("Power-save disabled, CPU@160MHz");
+}
+
+// keepSta = false : pure AP (nog geen SSID ingesteld)
+// keepSta = true  : fallback AP_STA — STA blijft op de achtergrond proberen
+void startAP(bool keepSta) {
+  WiFi.mode(keepSta ? WIFI_AP_STA : WIFI_AP);
   WiFi.softAP("ECO-Setup");
   IPAddress ap_ip = WiFi.softAPIP();
   dnsServer.start(53, "*", ap_ip);
-  Serial.printf("AP SSID: ECO-Setup  IP: %s\n", ap_ip.toString().c_str());
   ap_mode = true;
+  Serial.printf("AP (%s) SSID: ECO-Setup  IP: %s\n",
+                keepSta ? "AP_STA fallback" : "AP", ap_ip.toString().c_str());
+}
+
+void stopFallbackAP() {
+  dnsServer.stop();
+  WiFi.softAPdisconnect(true);   // AP uit, STA blijft
+  ap_mode = false;
+  Serial.println("[WiFi] Fallback-AP uit");
+}
+
+// v2.1: elke loop() — blijft proberen, fallback-AP na 3 min, herstart na 10 min
+void wifiWatchdog() {
+  if (strlen(config.wifi_ssid) == 0) return;    // pure AP-modus: niets te bewaken
+  unsigned long now = millis();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    if (wifi_lost_since != 0) {
+      Serial.printf("[WiFi] OK terug verbonden na %lu s: %s\n",
+                    (now - wifi_lost_since) / 1000, WiFi.localIP().toString().c_str());
+      char msg[60];
+      snprintf(msg, sizeof(msg), "ip=%s na %lus", WiFi.localIP().toString().c_str(),
+               (now - wifi_lost_since) / 1000);
+      logEvent("WIFI_CONN", msg);
+      wifi_lost_since = 0;
+      if (ap_mode) stopFallbackAP();
+      applyWifiPowerSettings();
+    }
+    return;
+  }
+
+  // ── Niet verbonden ──
+  if (wifi_lost_since == 0) {
+    wifi_lost_since = now;
+    wifi_last_retry = now;
+    Serial.println("[WiFi] X Verbinding kwijt — blijf proberen");
+  }
+  unsigned long lost = now - wifi_lost_since;
+
+  if (!ap_mode && lost >= WIFI_AP_AFTER_MS) {
+    Serial.println("[WiFi] 3 min geen netwerk -> fallback-AP ECO-Setup (STA blijft proberen)");
+    logWarn("WIFI fallback-AP");
+    startAP(true);
+  }
+
+  unsigned long retry_ms = ap_mode ? WIFI_RETRY_AP_MS : WIFI_RETRY_MS;
+  if (now - wifi_last_retry >= retry_ms) {
+    wifi_last_retry = now;
+    Serial.printf("[WiFi] Nieuwe poging (%lu s zonder netwerk)\n", lost / 1000);
+    WiFi.disconnect(false, false);
+    WiFi.begin(config.wifi_ssid, config.wifi_pass);
+  }
+
+  if (lost >= WIFI_REBOOT_MS && WiFi.softAPgetStationNum() == 0) {
+    Serial.println("[WiFi] 10 min geen netwerk en niemand op de AP -> herstart");
+    logError("WIFI 10min reboot");
+    delay(200);
+    ESP.restart();
+  }
 }
 
 // ===============
@@ -1019,6 +1121,7 @@ void streamMainPage(AsyncWebServerRequest* request) {
   // Chunk 2 — header + sidebar
   p->print(F("<div class='header'><div class='header-left'>"));
   p->print(config.room_id);
+  p->print(F(" <span style='font-size:13px;opacity:.8'>v" ECO_VERSION "</span>"));   // v2.1
   p->print(F("</div><div class='header-right'>"));
   p->print(uptime_sec);
   p->print(F("s &nbsp; "));
@@ -1236,6 +1339,7 @@ void streamChartsPage(AsyncWebServerRequest* request) {
     "</head><body>"
     "<div class='header'><div class='header-left'>"));
   p->print(config.room_id);
+  p->print(F(" <span style='font-size:13px;opacity:.8'>v" ECO_VERSION "</span>"));   // v2.1
   p->print(F("</div><div class='header-right'>Grafieken (60 min)</div></div>"
     "<div class='container'><div class='sidebar'>"
     "<a href='/'>Status</a>"
@@ -1303,6 +1407,7 @@ void streamSettingsPage(AsyncWebServerRequest* request) {
     "</style></head><body>"
     "<div class='header'><div class='header-left'>"));
   p->print(config.room_id);
+  p->print(F(" <span style='font-size:13px;opacity:.8'>v" ECO_VERSION "</span>"));   // v2.1
   p->print(F("</div><div class='header-right'>Instellingen</div></div>"
     "<div class='container'><div class='sidebar'>"
     "<a href='/'>Status</a><a href='/charts'>Charts</a>"
@@ -1527,7 +1632,8 @@ void setupWebServer() {
       "\"h\":%.1f,\"i\":%.2f,\"j\":%.3f,\"k\":%.1f,"
       "\"l\":%.1f,\"m\":%.1f,"
       "\"n\":%d,\"o\":%d,"
-      "\"p\":%d,\"q\":%d,\"r\":%d,\"s\":%d}",
+      "\"p\":%d,\"q\":%d,\"r\":%d,\"s\":%d,"
+      "\"ver\":\"" ECO_VERSION "\"}",                 // v2.1
       uptime_sec,
       ETopH, ETopL, EMidH, EMidL, EBotH, EBotL,
       EAv, EQtot, dEQ, yield_today,
@@ -1606,13 +1712,16 @@ void setupWebServer() {
   });
 
   server.on("/restart", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send(200,"text/html","<h2>Rebooting...</h2>");
-    delay(500); ESP.restart();
+    request->send(200,"text/html; charset=utf-8",
+      "<meta http-equiv='refresh' content='15;url=/'><h2 style='font-family:Arial'>Herstart…</h2>");
+    scheduleReboot(1000);   // v2.1
   });
 
   // Reboot alias
   server.on("/reboot", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send(200,"text/plain","Rebooting..."); delay(500); ESP.restart();
+    request->send(200,"text/html; charset=utf-8",
+      "<meta http-equiv='refresh' content='15;url=/'><h2 style='font-family:Arial'>Herstart…</h2>");
+    scheduleReboot(1000);   // v2.1
   });
 
   // OTA pagina
@@ -1633,6 +1742,7 @@ void setupWebServer() {
       "</style></head><body>"
       "<div class='header'><div class='header-left'>"));
     p->print(config.room_id);
+    p->print(F(" <span style='font-size:13px;opacity:.8'>v" ECO_VERSION "</span>"));   // v2.1
     p->print(F("</div><div class='header-right'>OTA Update</div></div>"
       "<div class='container'><div class='sidebar'>"
       "<a href='/'>Status</a><a href='/charts'>Charts</a>"
@@ -1640,6 +1750,7 @@ void setupWebServer() {
       "<a href='/json'>JSON</a><a href='/settings'>Settings</a>"
       "</div><div class='main'>"
       "<h2 style='color:#369;'>OTA Firmware Update</h2>"
+      "<p>Huidige firmware: <b>ECO v" ECO_VERSION "</b></p>"
       "<form method='POST' action='/update' enctype='multipart/form-data'>"
       "<input type='file' name='update' accept='.bin'><br><br>"
       "<button class='btn' type='submit'>Upload Firmware</button>"
@@ -1651,16 +1762,37 @@ void setupWebServer() {
     request->send(p);
   });
 
+  // v2.1: geen delay()/ESP.restart() meer in de callback (AsyncTCP-taak) — scheduleReboot() + loop().
+  //       Update.begin/write/end worden gecontroleerd; fout = duidelijke melding, geen herstart.
   server.on("/update", HTTP_POST, [](AsyncWebServerRequest *request){
-    bool ok = !Update.hasError();
-    request->send(200,"text/html",
-      ok ? "<h2 style='color:#0a0;text-align:center;padding:40px;'>Update OK! Rebooting...</h2>"
-         : "<h2 style='color:#c00;text-align:center;padding:40px;'>Update FAILED!</h2>");
-    if (ok) { delay(1000); ESP.restart(); }
+    bool ok = !Update.hasError() && Update.isFinished();
+    if (ok) {
+      request->send(200, "text/html; charset=utf-8",
+        "<meta http-equiv='refresh' content='15;url=/'>"
+        "<h2 style='color:#0a0;text-align:center;padding:40px;font-family:Arial'>Update OK — herstart…</h2>"
+        "<p style='text-align:center;font-family:Arial'>Pagina laadt over 15 s opnieuw.</p>");
+      Serial.println("[OTA] OK — herstart over 1,5 s");
+      scheduleReboot(1500);
+    } else {
+      char msg[180];
+      snprintf(msg, sizeof(msg),
+        "<h2 style='color:#c00;text-align:center;padding:40px;font-family:Arial'>Update MISLUKT</h2>"
+        "<p style='text-align:center;font-family:Arial'>Fout: %s</p>", Update.errorString());
+      request->send(200, "text/html; charset=utf-8", msg);
+      Serial.printf("[OTA] MISLUKT: %s\n", Update.errorString());
+    }
   }, [](AsyncWebServerRequest *request, String filename, size_t index, uint8_t *data, size_t len, bool final){
-    if (!index) { Serial.println("\n=== OTA UPDATE ==="); Update.begin(UPDATE_SIZE_UNKNOWN); }
-    Update.write(data, len);
-    if (final && Update.end(true)) Serial.println("OTA OK");
+    if (!index) {
+      Serial.printf("\n=== OTA UPDATE: %s ===\n", filename.c_str());
+      if (!Update.begin(UPDATE_SIZE_UNKNOWN)) Update.printError(Serial);
+    }
+    if (len && Update.isRunning()) {
+      if (Update.write(data, len) != len) Update.printError(Serial);
+    }
+    if (final) {
+      if (Update.end(true)) Serial.printf("[OTA] %u bytes geschreven\n", (unsigned)(index + len));
+      else Update.printError(Serial);
+    }
   });
 
   // Save settings
@@ -1711,7 +1843,7 @@ void setupWebServer() {
     Serial.println("Settings saved. Rebooting...");
     request->send(200,"text/html",
       "<h2 style='text-align:center;color:#369;padding:40px;'>Opgeslagen! Rebooting in 2s...</h2>");
-    delay(2000); ESP.restart();
+    scheduleReboot(2000);   // v2.1: niet meer delay()/restart in de callback
   });
 
   server.begin();
