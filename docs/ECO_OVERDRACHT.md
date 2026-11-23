@@ -1,6 +1,6 @@
 # Overdracht — ECO-boiler-controller (ESP32C6_ECO-boiler)
 
-*Stand 7 november 2026 — Filip Delannoy (FiDel), Zarlardinge (BE)*
+*Stand 23 november 2026 — Filip Delannoy (FiDel), Zarlardinge (BE)*
 
 Dit document start een nieuw gesprek met Claude over de ECO-boiler-controller: zonnecollector-pomp en warmte-inhoud van de 490 L-boiler. Alle details: [`README.md`](../README.md).
 
@@ -13,14 +13,17 @@ Dit document start een nieuw gesprek met Claude over de ECO-boiler-controller: z
 | | |
 |---|---|
 | Adres | `http://192.168.0.71` (vast IP, nog geen mDNS) |
-| Sketch | `ESP32-C6_ECO-boiler/ESP32-C6_ECO-boiler.ino` **v2.0** (3/11/2026), zonder Matter |
-| Klaar om te uploaden | `bin/ESP32-C6_ECO-boiler_v2.0.ino.bin` |
+| Sketch | `ESP32-C6_ECO-boiler/ESP32-C6_ECO-boiler.ino` **v2.1** (23/11/2026), zonder Matter |
+| Klaar om te uploaden | `bin/ESP32-C6_ECO-boiler_v2.1.ino.bin` |
 | Hardware | 6× DS18B20 (GPIO 3), pomprelais (GPIO 1), pomp-PWM (GPIO 5), MAX31865 PT1000 collector (SPI 20–23) |
 | Bibliotheken | OneWireNg, Adafruit MAX31865, ESPAsyncWebServer |
 | Sheet | S-ECO `1nn_GBmLhS9zZhp5On_3r-LRLonetSjnHCuHZiNOc4Q0` (via het Dashboard) |
 | Systeemdocument | Master-document §5 (`Zarlardinge-Home-Automation/docs/`) |
 
-## 2. Stand (7/11)
+## 2. Stand (23/11)
+
+- **v2.1 getest en in gebruik (23/11):** wifi-herstel na stroompanne (AP `ECO-Setup` alleen nog als fallback), versie zichtbaar (`ECO_VERSION`: koptekst, OTA-pagina, `/json` `ver`), herstart na OTA/reboot/opslaan via `scheduleReboot()` in `loop()`. De pompregeling werkt lokaal, ook zonder wifi.
+- **23/11 stroompanne:** de controller ging na 5 × 20 s voorgoed in AP-modus. Opgelost in deze versie: blijft de router proberen (elke 30 s), fallback-AP in AP_STA na 3 min, AP uit zodra verbonden, herstart na 10 min zonder netwerk en zonder AP-gebruiker. Zie de lessen "stroompanne" in de overkoepelende overdracht.
 
 - v2.0 in productie. 48 u-test liep af op 5/11 22:15 (op 5/11 20:00: 45,8 u zonder herstart, grootste blok 251 KB): resultaat nog in de README noteren.
 - Compileert in de sessie met core 3.3.12 (1,36 MB).

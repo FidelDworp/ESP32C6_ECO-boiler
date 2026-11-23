@@ -2,7 +2,7 @@
 
 Stuurt de zonnecollector-pomp van de ECO-boiler (490 L) in Zarlardinge en meet hoeveel warmte er in de boiler zit. Bereikbaar op **http://192.168.0.71** (vast IP, geen mDNS).
 
-Huidige versie: **v2.0 (3 nov 2026) — zonder Matter.** Apple Home loopt via de RPi-bridge (zie §6).
+Huidige versie: **v2.1 (23 nov 2026) — wifi-herstel na stroompanne, versie zichtbaar, OTA-herstart gefixt.** Sinds v2.0 zonder Matter. Apple Home loopt via de RPi-bridge (zie §6).
 
 ---
 
@@ -120,7 +120,8 @@ old/
 | v1.21 | 11 mrt 2026 | Google Sheets-logging naar de Dashboard verhuisd |
 | v1.22 | 13 mrt 2026 | Compacte JSON (a–s), heap-bewaking + crash-log, `/charts`, mDNS weg |
 | v1.23 | 22 mrt 2026 | PT100/PT1000 instelbaar |
-| **v2.0** | 3 nov 2026 | **Matter weg**; Apple Home via de RPi-bridge |
+| v2.0 | 3 nov 2026 | **Matter weg**; Apple Home via de RPi-bridge |
+| **v2.1** | 23 nov 2026 | Wifi-herstel na stroompanne; versie zichtbaar (`ver` in `/json`); herstart vanuit `loop()` |
 
 ## 10. Open punten
 
