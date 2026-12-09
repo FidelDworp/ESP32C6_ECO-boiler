@@ -33,6 +33,7 @@ Dit document start een nieuw gesprek met Claude over de ECO-boiler-controller: z
 1. Resultaat 48 u-test v2.0 in de README zetten.
 2. **v2.1:** dode `publishHVAC()` weg (post naar `/eco_energy`, dat de HVAC niet heeft) en mDNS (`eco.local`).
 3. **Zelf loggen (FiDel 4/12).** Volgt het principe **"elke controller logt zelf"** (FiDel 4/12, zie [ZARLAR_OVERDRACHT §4](https://github.com/FidelDworp/zarlardinge-home-automation/blob/main/docs/ZARLAR_OVERDRACHT.md)): voorbeeld = Vakantiehuizen (`gas_url` + loginterval in `/settings`, eigen HTTPS-post). ECO logt nu (als er een URL is) via het Dashboard; bij omschakelen daar de ECO-URL leegmaken. Heap meten tijdens de HTTPS-post.
+4. **Apple Home: elk element een apart toestel (FiDel 9/12).** Elke lamp, sensor of schakelaar van een room of systeem verschijnt als **apart toestel met eigen naam**, niet als onderdeel van één samengesteld toestel (Apple toont de namen van onderdelen niet). Gedaan: buitenlichten (bridge v0.9.1), B&B (bridge v0.10, `apart: true` in `ROOMS_APPLE`). De bridge staat in de umbrella-repo (`matterbridge-zarlar`). **ECO: nog om te zetten** (nu één samengesteld toestel "ECO-boiler" met collector, boiler boven/onder, vulling, pomp). Werk in de umbrella-repo (bridge + `server.js`).
 
 ## 4. Praktisch
 
